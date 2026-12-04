@@ -181,6 +181,4 @@ export default {
       <p>Full-Stack Starter Template &bull; Vue 3 (Options API), Tailwind CSS v4, Express 5, Drizzle ORM &amp; MySQL. Customize freely.</p>
     </footer>
   </div>
-
-  <UserManagementApi />
 </template>
