@@ -217,7 +217,6 @@ onMounted(fetchLessons);
     </header>
 
     <main class="mx-auto max-w-5xl px-4 py-6">
-      <!-- Bejelentkezés / Regisztráció -->
       <section v-if="!currentUser" class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
         <div class="mb-5 flex rounded-xl bg-slate-100 p-1">
           <button
