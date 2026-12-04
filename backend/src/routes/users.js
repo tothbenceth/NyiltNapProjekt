@@ -1,127 +1,282 @@
-const express = require("express");
-const { eq } = require("drizzle-orm");
+// server/routes/api.js
+import { Router } from 'express';
+import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { db } from '../db/index.js';
+import { lessons, registrations, users } from '../db/schema.js';
 
-const db = require("../db/db");
-const { users } = require("../db/schema");
+const router = Router();
 
-const router = express.Router();
-
-// GET: Fetch all users
-router.get("/", async (req, res) => {
+// --- REGISZTRÁCIÓ ---
+router.post('/auth/register', async (req, res) => {
   try {
-    const allUsers = await db.select().from(users);
-    return res.status(200).json(allUsers);
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
-  }
-});
-
-// GET: Fetch a single user by ID
-router.get("/:id", async (req, res) => {
-  try {
-    const [user] = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, Number(req.params.id)));
-
-    if (!user) {
-      return res.status(404).json({ error: "User not found" });
+    const { email, password, name } = req.body;
+    if (!email || !password) {
+      return res.status(400).json({ message: 'E-mail cím és jelszó megadása kötelező.' });
     }
 
-    return res.status(200).json(user);
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
-  }
-});
-
-// POST: Create a new user
-router.post("/", async (req, res) => {
-  try {
-    const { name, email } = req.body;
-
-    if (!email) {
-      return res.status(400).json({ error: "Email is required" });
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const existing = await db.select().from(users).where(eq(users.email, normalizedEmail));
+    if (existing.length > 0) {
+      return res.status(409).json({ message: 'Ez az e-mail cím már regisztrálva van.' });
     }
 
-    const [result] = await db.insert(users).values({
-      name: name || null,
-      email,
-    });
-
-    return res.status(201).json({
-      message: "User created successfully",
-      id: result?.insertId,
-      user: {
-        id: result?.insertId,
-        name: name || null,
-        email,
-      },
-    });
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
-  }
-});
-
-// PUT: Update an existing user
-router.put("/:id", async (req, res) => {
-  try {
-    const { name, email } = req.body;
-    const userId = Number(req.params.id);
-
-    const [existing] = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, userId));
-
-    if (!existing) {
-      return res.status(404).json({ error: "User not found" });
-    }
-
-    await db
-      .update(users)
-      .set({
-        name: name !== undefined ? name : existing.name,
-        email: email !== undefined ? email : existing.email,
+    const [created] = await db
+      .insert(users)
+      .values({
+        email: normalizedEmail,
+        passwordHash: password, // Éles környezetben: await bcrypt.hash(password, 10)
+        name: name && String(name).trim() ? String(name).trim() : normalizedEmail.split('@')[0],
+        role: 'visitor',
       })
-      .where(eq(users.id, userId));
+      .returning({
+        id: users.id,
+        email: users.email,
+        name: users.name,
+        role: users.role,
+      });
 
-    return res.status(200).json({
-      message: "User updated successfully",
-      user: {
-        id: userId,
-        name: name !== undefined ? name : existing.name,
-        email: email !== undefined ? email : existing.email,
-      },
-    });
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
+    return res.status(201).json({ user: created });
+  } catch (err) {
+    return res.status(500).json({ message: 'Hiba történt a regisztráció során.' });
   }
 });
 
-// DELETE: Delete a user by ID
-router.delete("/:id", async (req, res) => {
+// --- BEJELENTKEZÉS ---
+router.post('/auth/login', async (req, res) => {
   try {
-    const userId = Number(req.params.id);
+    const { email, password } = req.body;
+    const normalizedEmail = String(email || '').trim().toLowerCase();
 
-    const [existing] = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, userId));
-
-    if (!existing) {
-      return res.status(404).json({ error: "User not found" });
+    const [user] = await db.select().from(users).where(eq(users.email, normalizedEmail));
+    if (!user || user.passwordHash !== password) {
+      return res.status(401).json({ message: 'Hibás e-mail cím vagy jelszó.' });
     }
 
-    await db.delete(users).where(eq(users.id, userId));
-
-    return res.status(200).json({
-      message: "User deleted successfully",
-      id: userId,
+    return res.json({
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+      },
     });
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
+  } catch (err) {
+    return res.status(500).json({ message: 'Hiba történt a bejelentkezés során.' });
   }
 });
 
-module.exports = router;
+// --- ÓRÁK LISTÁZÁSA SZABAD HELYEKKEL ---
+router.get('/lessons', async (req, res) => {
+  try {
+    const userId = Number(req.query.userId) || 0;
 
+    const rows = await db
+      .select({
+        id: lessons.id,
+        subject: lessons.subject,
+        teacher: lessons.teacher,
+        room: lessons.room,
+        startTime: lessons.startTime,
+        endTime: lessons.endTime,
+        capacity: lessons.capacity,
+        bookedCount: sql`count(${registrations.id})::int`,
+      })
+      .from(lessons)
+      .leftJoin(registrations, eq(lessons.id, registrations.lessonId))
+      .groupBy(lessons.id)
+      .orderBy(lessons.startTime);
+
+    let myLessonIds = new Set();
+    if (userId > 0) {
+      const myRegs = await db
+        .select({ lessonId: registrations.lessonId })
+        .from(registrations)
+        .where(eq(registrations.userId, userId));
+      myLessonIds = new Set(myRegs.map((r) => r.lessonId));
+    }
+
+    const data = rows.map((row) => ({
+      ...row,
+      freeSpots: Math.max(0, row.capacity - row.bookedCount),
+      isRegistered: myLessonIds.has(row.id),
+    }));
+
+    return res.json(data);
+  } catch (err) {
+    return res.status(500).json({ message: 'Nem sikerült betölteni az órákat.' });
+  }
+});
+
+// --- ADMIN: ÚJ ÓRA LÉTREHOZÁSA TEREMÜTKÖZÉS-VALIDÁCIÓVAL ---
+router.post('/lessons', async (req, res) => {
+  try {
+    const { subject, teacher, room, startTime, endTime, capacity } = req.body;
+    const start = new Date(startTime);
+    const end = new Date(endTime);
+    const cap = Number(capacity);
+
+    if (
+      !subject ||
+      !teacher ||
+      !room ||
+      Number.isNaN(start.getTime()) ||
+      Number.isNaN(end.getTime()) ||
+      !Number.isInteger(cap) ||
+      cap < 1
+    ) {
+      return res.status(400).json({ message: 'Kérjük, tölts ki minden mezőt érvényes adatokkal.' });
+    }
+
+    if (end <= start) {
+      return res.status(400).json({ message: 'A befejezés időpontjának a kezdés után kell lennie.' });
+    }
+
+    const cleanRoom = String(room).trim();
+
+    const conflicts = await db
+      .select()
+      .from(lessons)
+      .where(
+        and(
+          eq(lessons.room, cleanRoom),
+          lt(lessons.startTime, end),
+          gt(lessons.endTime, start)
+        )
+      );
+
+    if (conflicts.length > 0) {
+      return res.status(409).json({
+        message: `Teremütközés! A(z) "${cleanRoom}" terem ebben az időszakban már foglalt (${conflicts[0].subject}).`,
+      });
+    }
+
+    const [created] = await db
+      .insert(lessons)
+      .values({
+        subject: String(subject).trim(),
+        teacher: String(teacher).trim(),
+        room: cleanRoom,
+        startTime: start,
+        endTime: end,
+        capacity: cap,
+      })
+      .returning();
+
+    return res.status(201).json(created);
+  } catch (err) {
+    return res.status(500).json({ message: 'Hiba történt az óra létrehozásakor.' });
+  }
+});
+
+// --- ADMIN: ÓRA TÖRLÉSE ---
+router.delete('/lessons/:id', async (req, res) => {
+  try {
+    const lessonId = Number(req.params.id);
+    if (!Number.isInteger(lessonId) || lessonId <= 0) {
+      return res.status(400).json({ message: 'Érvénytelen óra azonosító.' });
+    }
+
+    const [deleted] = await db.delete(lessons).where(eq(lessons.id, lessonId)).returning();
+    if (!deleted) {
+      return res.status(404).json({ message: 'A megadott óra nem található.' });
+    }
+
+    return res.json({ message: 'Az óra és a hozzá tartozó jelentkezések törölve lettek.' });
+  } catch (err) {
+    return res.status(500).json({ message: 'Hiba történt az óra törlésekor.' });
+  }
+});
+
+// --- LÁTOGATÓ: JELENTKEZÉS ÓRÁRA ---
+router.post('/registrations', async (req, res) => {
+  try {
+    const userId = Number(req.body.userId);
+    const lessonId = Number(req.body.lessonId);
+
+    if (!Number.isInteger(userId) || userId <= 0 || !Number.isInteger(lessonId) || lessonId <= 0) {
+      return res.status(400).json({ message: 'Érvénytelen jelentkezési adatok.' });
+    }
+
+    const [lesson] = await db.select().from(lessons).where(eq(lessons.id, lessonId));
+    if (!lesson) {
+      return res.status(404).json({ message: 'Az óra nem található.' });
+    }
+
+    const [{ count }] = await db
+      .select({ count: sql`count(*)::int` })
+      .from(registrations)
+      .where(eq(registrations.lessonId, lessonId));
+
+    if (count >= lesson.capacity) {
+      return res.status(400).json({ message: 'Erre az órára már elfogytak a szabad helyek.' });
+    }
+
+    const existing = await db
+      .select()
+      .from(registrations)
+      .where(and(eq(registrations.userId, userId), eq(registrations.lessonId, lessonId)));
+
+    if (existing.length > 0) {
+      return res.status(409).json({ message: 'Erre az órára már jelentkeztél.' });
+    }
+
+    const [created] = await db
+      .insert(registrations)
+      .values({ userId, lessonId })
+      .returning();
+
+    return res.status(201).json(created);
+  } catch (err) {
+    return res.status(500).json({ message: 'Nem sikerült a jelentkezés.' });
+  }
+});
+
+// --- LÁTOGATÓ: SAJÁT MENETREND ---
+router.get('/registrations/my', async (req, res) => {
+  try {
+    const userId = Number(req.query.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ message: 'Hiányzó vagy érvénytelen felhasználó azonosító.' });
+    }
+
+    const rows = await db
+      .select({
+        registrationId: registrations.id,
+        lessonId: lessons.id,
+        subject: lessons.subject,
+        teacher: lessons.teacher,
+        room: lessons.room,
+        startTime: lessons.startTime,
+        endTime: lessons.endTime,
+      })
+      .from(registrations)
+      .innerJoin(lessons, eq(registrations.lessonId, lessons.id))
+      .where(eq(registrations.userId, userId))
+      .orderBy(lessons.startTime);
+
+    return res.json(rows);
+  } catch (err) {
+    return res.status(500).json({ message: 'Nem sikerült betölteni a saját menetrendet.' });
+  }
+});
+
+// --- LÁTOGATÓ: JELENTKEZÉS VISSZAMONDÁSA ---
+router.delete('/registrations/:id', async (req, res) => {
+  try {
+    const regId = Number(req.params.id);
+    if (!Number.isInteger(regId) || regId <= 0) {
+      return res.status(400).json({ message: 'Érvénytelen jelentkezés azonosító.' });
+    }
+
+    const [deleted] = await db.delete(registrations).where(eq(registrations.id, regId)).returning();
+    if (!deleted) {
+      return res.status(404).json({ message: 'A jelentkezés nem található.' });
+    }
+
+    return res.json({ message: 'Jelentkezés sikeresen visszamondva, a hely felszabadult.' });
+  } catch (err) {
+    return res.status(500).json({ message: 'Hiba történt a visszamondás során.' });
+  }
+});
+
+export default router;
