@@ -1,184 +1,439 @@
+
 <script setup>
-import HelloWorld from './components/HelloWorld.vue'
-import UserManager from './components/UserManager.vue'
-import UserManagementApi from './components/UserManagementApi.vue'
-</script>
+import { ref, computed, onMounted } from 'vue';
 
-<script>
-export default {
-  name: 'App',
-  data() {
-    return {
-      projectName: import.meta.env.PROJECT_NAME || 'Full-Stack',
-      features: [
-        {
-          title: 'Simplified Single .env',
-          description: 'A minimal 7-line environment file syncs ports and database configuration across Vite, Express, Drizzle, and Docker.',
-          badge: 'Unified Config',
-        },
-        {
-          title: 'Bidirectional Port Pairing',
-          description: 'Frontend dev proxy syncs to BACKEND_PORT, while Express CORS automatically authorizes FRONTEND_PORT.',
-          badge: 'Auto-Synced Ports',
-        },
-        {
-          title: 'Vue 3 Options API',
-          description: 'Classic, familiar Options API (data, methods, mounted, props) combined with Tailwind CSS v4 styling.',
-          badge: 'Options API',
-        },
-        {
-          title: 'Drizzle ORM & MySQL',
-          description: 'Type-safe SQL schemas, automatic migrations, connection pooling via mysql2, and Drizzle Studio support.',
-          badge: 'Drizzle ORM',
-        },
-        {
-          title: 'Express 5 REST API',
-          description: 'Clean REST API routing, dynamic CORS resolution from FRONTEND_PORT, JSON handling, and health check endpoints.',
-          badge: 'Express v5',
-        },
-        {
-          title: 'Zero-Config Docker Compose',
-          description: 'Every container reads the exact same root .env file, with automatic Nginx proxy templating and MySQL healthchecks.',
-          badge: 'Docker Ready',
-        },
-      ],
-    }
-  },
+const API_BASE = '/api';
+
+const currentUser = ref(null);
+const authMode = ref('login');
+const email = ref('');
+const password = ref('');
+const name = ref('');
+
+const activeTab = ref('lessons');
+const lessons = ref([]);
+const mySchedule = ref([]);
+const toast = ref(null);
+
+const newLesson = ref({
+  subject: '',
+  teacher: '',
+  room: '',
+  startTime: '',
+  endTime: '',
+  capacity: 20,
+});
+
+function showToast(text, type = 'success') {
+  toast.value = { text, type };
+  setTimeout(() => {
+    if (toast.value?.text === text) toast.value = null;
+  }, 4000);
 }
-</script>
 
+function formatRange(startStr, endStr) {
+  const s = new Date(startStr);
+  const e = new Date(endStr);
+  const datePart = s.toLocaleDateString('hu-HU', { month: 'short', day: 'numeric', weekday: 'short' });
+  const timeOpts = { hour: '2-digit', minute: '2-digit' };
+  return `${datePart} · ${s.toLocaleTimeString('hu-HU', timeOpts)} – ${e.toLocaleTimeString('hu-HU', timeOpts)}`;
+}
+
+async function handleAuth() {
+  const endpoint = authMode.value === 'login' ? '/auth/login' : '/auth/register';
+  const payload =
+    authMode.value === 'login'
+      ? { email: email.value, password: password.value }
+      : { email: email.value, password: password.value, name: name.value };
+
+  const res = await fetch(`${API_BASE}${endpoint}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+
+  if (!res.ok) {
+    showToast(data.message || 'Hitelesítési hiba.', 'error');
+    return;
+  }
+
+  currentUser.value = data.user;
+  activeTab.value = data.user.role === 'admin' ? 'admin' : 'lessons';
+  showToast(`Üdvözlünk, ${data.user.name}!`);
+  await refreshAll();
+}
+
+function logout() {
+  currentUser.value = null;
+  email.value = '';
+  password.value = '';
+  name.value = '';
+  mySchedule.value = [];
+}
+
+async function fetchLessons() {
+  const q = currentUser.value ? `?userId=${currentUser.value.id}` : '';
+  const res = await fetch(`${API_BASE}/lessons${q}`);
+  if (res.ok) lessons.value = await res.json();
+}
+
+async function fetchMySchedule() {
+  if (!currentUser.value || currentUser.value.role !== 'visitor') return;
+  const res = await fetch(`${API_BASE}/registrations/my?userId=${currentUser.value.id}`);
+  if (res.ok) mySchedule.value = await res.json();
+}
+
+async function refreshAll() {
+  await Promise.all([fetchLessons(), fetchMySchedule()]);
+}
+
+async function applyToLesson(lessonId) {
+  if (!currentUser.value) return;
+  const res = await fetch(`${API_BASE}/registrations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: currentUser.value.id, lessonId }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.message || 'Nem sikerült jelentkezni.', 'error');
+    return;
+  }
+  showToast('Sikeresen jelentkeztél az órára!');
+  await refreshAll();
+}
+
+async function cancelRegistration(registrationId) {
+  const res = await fetch(`${API_BASE}/registrations/${registrationId}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.message || 'Nem sikerült visszamondani.', 'error');
+    return;
+  }
+  showToast(data.message || 'Jelentkezés visszamondva.');
+  await refreshAll();
+}
+
+async function createLesson() {
+  const res = await fetch(`${API_BASE}/lessons`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(newLesson.value),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.message || 'Hiba az óra létrehozásakor.', 'error');
+    return;
+  }
+  newLesson.value = { subject: '', teacher: '', room: '', startTime: '', endTime: '', capacity: 20 };
+  showToast('Új nyílt óra sikeresen létrehozva!');
+  await refreshAll();
+}
+
+async function deleteLesson(lessonId) {
+  const res = await fetch(`${API_BASE}/lessons/${lessonId}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.message || 'Hiba a törlés során.', 'error');
+    return;
+  }
+  showToast(data.message || 'Óra törölve.');
+  await refreshAll();
+}
+
+const isAdmin = computed(() => currentUser.value?.role === 'admin');
+
+onMounted(fetchLessons);
+</script>
 
 <template>
-  <div class="flex min-h-dvh flex-col justify-between px-6 py-10 sm:px-8 lg:px-12">
-    <!-- Navigation Header -->
-    <header class="mx-auto flex w-full max-w-6xl items-center justify-between">
-      <div class="flex items-center gap-3 font-semibold tracking-tight text-slate-900 dark:text-white">
-        <span class="inline-flex size-9 items-center justify-center rounded-xl bg-slate-900 text-sm font-bold text-emerald-400 shadow-sm dark:bg-slate-800">
-          FS
-        </span>
-        <div class="flex flex-col">
-          <span class="text-sm font-bold sm:text-base">Vue + Express + Drizzle</span>
-          <span class="font-mono text-[10px] text-slate-400 capitalize">{{ projectName }} Starter</span>
+  <div class="min-h-screen bg-slate-50 text-slate-800">
+    <div
+      v-if="toast"
+      :class="[
+        'fixed bottom-4 right-4 z-50 max-w-sm rounded-xl px-4 py-3 text-sm font-medium text-white shadow-lg transition',
+        toast.type === 'error' ? 'bg-rose-600' : 'bg-emerald-600',
+      ]"
+      role="alert"
+    >
+      {{ toast.text }}
+    </div>
+
+    <header class="sticky top-0 z-30 border-b border-slate-200 bg-white">
+      <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div>
+          <h1 class="text-lg font-bold text-indigo-700 sm:text-xl">Nyílt Nap · Órarend</h1>
+          <p class="text-xs text-slate-500">Középiskolai óralátogatás regisztrációs rendszer</p>
+        </div>
+
+        <div v-if="currentUser" class="flex items-center gap-3">
+          <span class="hidden text-sm text-slate-600 sm:inline">
+            <strong>{{ currentUser.name }}</strong>
+            <span class="ml-1 rounded bg-slate-100 px-2 py-0.5 text-xs uppercase text-slate-700">
+              {{ isAdmin ? 'Admin' : 'Látogató' }}
+            </span>
+          </span>
+          <button
+            @click="logout"
+            class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            Kijelentkezés
+          </button>
         </div>
       </div>
-      <nav aria-label="Documentation links" class="flex flex-wrap items-center gap-3 text-xs font-medium sm:gap-5 sm:text-sm text-slate-600 dark:text-slate-400">
-        <a
-          href="https://vuejs.org"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="hover:text-emerald-600 dark:hover:text-emerald-400"
+
+      <nav v-if="currentUser" class="mx-auto flex max-w-5xl gap-2 overflow-x-auto px-4 pb-2">
+        <button
+          @click="activeTab = 'lessons'"
+          :class="[
+            'rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap',
+            activeTab === 'lessons' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200',
+          ]"
         >
-          Vue (Options API)
-        </a>
-        <a
-          href="https://tailwindcss.com"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="hover:text-sky-500 dark:hover:text-sky-400"
+          Órák böngészése
+        </button>
+        <button
+          v-if="!isAdmin"
+          @click="activeTab = 'schedule'"
+          :class="[
+            'rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap',
+            activeTab === 'schedule' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200',
+          ]"
         >
-          Tailwind
-        </a>
-        <a
-          href="https://expressjs.com"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="hover:text-amber-500 dark:hover:text-amber-400"
+          Saját menetrend ({{ mySchedule.length }})
+        </button>
+        <button
+          v-if="isAdmin"
+          @click="activeTab = 'admin'"
+          :class="[
+            'rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap',
+            activeTab === 'admin' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200',
+          ]"
         >
-          Express
-        </a>
-        <a
-          href="https://orm.drizzle.team"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="hover:text-emerald-500 dark:hover:text-emerald-400"
-        >
-          Drizzle ORM
-        </a>
+          Adminisztráció
+        </button>
       </nav>
     </header>
 
-    <!-- Main Content -->
-    <main class="mx-auto my-12 w-full max-w-6xl space-y-16">
-      <!-- Hero Section -->
-      <HelloWorld
-        title="Full-Stack Web Starter Template"
-        subtitle="A unified starter repository combining Vue 3 (Options API) and Tailwind CSS v4 on the frontend with Express 5, Drizzle ORM, and MySQL on the backend."
-      />
-
-      <!-- Interactive CRUD Demo Section -->
-      <UserManager />
-
-      <!-- Feature Grid -->
-      <section>
-        <div class="text-center">
-          <h2 class="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Architected for Rapid Full-Stack Development
-          </h2>
-          <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            A single, simplified .env configuration synchronizes the entire application across local development and Docker.
-          </p>
+    <main class="mx-auto max-w-5xl px-4 py-6">
+      <!-- Bejelentkezés / Regisztráció -->
+      <section v-if="!currentUser" class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div class="mb-5 flex rounded-xl bg-slate-100 p-1">
+          <button
+            @click="authMode = 'login'"
+            :class="[
+              'w-1/2 rounded-lg py-2 text-sm font-medium',
+              authMode === 'login' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600',
+            ]"
+          >
+            Bejelentkezés
+          </button>
+          <button
+            @click="authMode = 'register'"
+            :class="[
+              'w-1/2 rounded-lg py-2 text-sm font-medium',
+              authMode === 'register' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600',
+            ]"
+          >
+            Regisztráció
+          </button>
         </div>
 
-        <div class="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-          <article
-            v-for="feature in features"
-            :key="feature.title"
-            class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs transition hover:border-emerald-500/40 dark:border-slate-800 dark:bg-slate-900/70"
+        <form @submit.prevent="handleAuth" class="space-y-4">
+          <div v-if="authMode === 'register'">
+            <label class="mb-1 block text-xs font-medium text-slate-700">Név</label>
+            <input
+              v-model="name"
+              type="text"
+              placeholder="Pl. Kovács Anna"
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-slate-700">E-mail cím</label>
+            <input
+              v-model="email"
+              type="email"
+              required
+              placeholder="pelda@iskola.hu"
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-slate-700">Jelszó</label>
+            <input
+              v-model="password"
+              type="password"
+              required
+              placeholder="••••••••"
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="submit"
+            class="w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
           >
-            <span class="inline-block rounded-md bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-              {{ feature.badge }}
-            </span>
-            <h3 class="mt-4 text-base font-semibold text-slate-900 dark:text-white">
-              {{ feature.title }}
-            </h3>
-            <p class="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-              {{ feature.description }}
-            </p>
+            {{ authMode === 'login' ? 'Belépés' : 'Fiók létrehozása' }}
+          </button>
+        </form>
+      </section>
+
+      <section v-else-if="activeTab === 'lessons'" class="space-y-4">
+        <h2 class="text-lg font-semibold text-slate-900">Meghirdetett nyílt órák</h2>
+
+        <div v-if="lessons.length === 0" class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+          Jelenleg nincs meghirdetett nyílt óra.
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <article
+            v-for="lesson in lessons"
+            :key="lesson.id"
+            class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+          >
+            <div>
+              <div class="flex items-start justify-between gap-2">
+                <h3 class="text-base font-bold text-slate-900">{{ lesson.subject }}</h3>
+                <span class="rounded-md bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">
+                  {{ lesson.room }}
+                </span>
+              </div>
+              <p class="mt-1 text-sm text-slate-600">Tanár: {{ lesson.teacher }}</p>
+              <p class="mt-2 text-xs font-medium text-slate-500">
+                {{ formatRange(lesson.startTime, lesson.endTime) }}
+              </p>
+            </div>
+
+            <div class="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+              <span
+                :class="[
+                  'text-xs font-semibold',
+                  lesson.freeSpots > 0 ? 'text-emerald-700' : 'text-rose-600',
+                ]"
+              >
+                Szabad hely: {{ lesson.freeSpots }} / {{ lesson.capacity }}
+              </span>
+
+              <button
+                v-if="!isAdmin"
+                :disabled="lesson.isRegistered || lesson.freeSpots <= 0"
+                @click="applyToLesson(lesson.id)"
+                :class="[
+                  'rounded-lg px-3 py-1.5 text-xs font-semibold transition',
+                  lesson.isRegistered
+                    ? 'bg-slate-100 text-slate-500 cursor-default'
+                    : lesson.freeSpots > 0
+                      ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed',
+                ]"
+              >
+                {{ lesson.isRegistered ? 'Jelentkezve' : lesson.freeSpots > 0 ? 'Jelentkezem' : 'Betelt' }}
+              </button>
+            </div>
           </article>
         </div>
       </section>
 
-      <!-- Quick Command Cheat Sheet -->
-      <section class="rounded-3xl border border-slate-200/80 bg-slate-900 p-6 text-slate-200 shadow-md sm:p-8 dark:border-slate-800">
-        <h3 class="text-lg font-bold text-white">
-          Developer Quick Commands
-        </h3>
-        <p class="mt-1 text-xs text-slate-400">
-          Run these from the project root:
-        </p>
+      <!-- 2. Saját menetrend -->
+      <section v-else-if="activeTab === 'schedule'" class="space-y-4">
+        <h2 class="text-lg font-semibold text-slate-900">Saját menetrendem</h2>
 
-        <div class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 font-mono text-xs">
-          <div class="rounded-xl bg-slate-800/80 p-3.5 border border-slate-700/60">
-            <span class="text-emerald-400 font-semibold">npm run dev:backend / dev:frontend</span>
-            <p class="mt-1 text-slate-400">Runs API or Vite locally (or run docker:up to start all in 1 command)</p>
+        <div v-if="mySchedule.length === 0" class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+          Még nem jelentkeztél egyetlen nyílt órára sem.
+        </div>
+
+        <div class="space-y-3">
+          <div
+            v-for="item in mySchedule"
+            :key="item.registrationId"
+            class="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center"
+          >
+            <div>
+              <h3 class="font-bold text-slate-900">{{ item.subject }}</h3>
+              <p class="text-sm text-slate-600">
+                {{ formatRange(item.startTime, item.endTime) }} · <strong>{{ item.room }}</strong> terem · {{ item.teacher }}
+              </p>
+            </div>
+            <button
+              @click="cancelRegistration(item.registrationId)"
+              class="self-start rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 sm:self-center"
+            >
+              Jelentkezés visszamondása
+            </button>
           </div>
-          <div class="rounded-xl bg-slate-800/80 p-3.5 border border-slate-700/60">
-            <span class="text-sky-400 font-semibold">npm run db:push</span>
-            <p class="mt-1 text-slate-400">Synchronizes Drizzle schema directly to MySQL database</p>
+        </div>
+      </section>
+
+      <section v-else-if="activeTab === 'admin'" class="grid gap-6 lg:grid-cols-3">
+        <form
+          @submit.prevent="createLesson"
+          class="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-1"
+        >
+          <h2 class="text-base font-bold text-slate-900">Új nyílt óra meghirdetése</h2>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-slate-700">Tantárgy neve</label>
+            <input v-model="newLesson.subject" type="text" required placeholder="Pl. Matematika" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           </div>
-          <div class="rounded-xl bg-slate-800/80 p-3.5 border border-slate-700/60">
-            <span class="text-amber-400 font-semibold">npm run db:studio</span>
-            <p class="mt-1 text-slate-400">Launches Drizzle Studio visual web database GUI</p>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-slate-700">Tanár neve</label>
+            <input v-model="newLesson.teacher" type="text" required placeholder="Pl. Nagy Péter" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           </div>
-          <div class="rounded-xl bg-slate-800/80 p-3.5 border border-slate-700/60">
-            <span class="text-purple-400 font-semibold">npm run docker:db</span>
-            <p class="mt-1 text-slate-400">Starts MySQL database container in background</p>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-slate-700">Terem</label>
+            <input v-model="newLesson.room" type="text" required placeholder="Pl. A1, C1, Gyakorló Terem" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           </div>
-          <div class="rounded-xl bg-slate-800/80 p-3.5 border border-slate-700/60">
-            <span class="text-rose-400 font-semibold">npm run docker:up</span>
-            <p class="mt-1 text-slate-400">Builds & runs entire stack (MySQL + API + Web) containerized</p>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-slate-700">Kezdés</label>
+            <input v-model="newLesson.startTime" type="datetime-local" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
           </div>
-          <div class="rounded-xl bg-slate-800/80 p-3.5 border border-slate-700/60">
-            <span class="text-teal-400 font-semibold">npm run docker:db:push</span>
-            <p class="mt-1 text-slate-400">Pushes Drizzle schema inside running Docker containers</p>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-slate-700">Befejezés</label>
+            <input v-model="newLesson.endTime" type="datetime-local" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+
+          <div>
+            <label class="mb-1 block text-xs font-medium text-slate-700">Kapacitás (fő)</label>
+            <input v-model.number="newLesson.capacity" type="number" min="1" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+
+          <button type="submit" class="w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">
+            Óra létrehozása
+          </button>
+        </form>
+
+        <div class="space-y-3 lg:col-span-2">
+          <h2 class="text-base font-bold text-slate-900">Meghirdetett órák kezelése</h2>
+          <div
+            v-for="lesson in lessons"
+            :key="lesson.id"
+            class="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center"
+          >
+            <div>
+              <div class="font-bold text-slate-900">
+                {{ lesson.subject }} <span class="text-xs font-semibold text-indigo-700">({{ lesson.room }})</span>
+              </div>
+              <div class="text-xs text-slate-600">
+                {{ lesson.teacher }} · {{ formatRange(lesson.startTime, lesson.endTime) }} · Foglalt: {{ lesson.bookedCount }}/{{ lesson.capacity }}
+              </div>
+            </div>
+            <button
+              @click="deleteLesson(lesson.id)"
+              class="self-start rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 sm:self-center"
+            >
+              Törlés
+            </button>
           </div>
         </div>
       </section>
     </main>
-
-    <!-- Footer -->
-    <footer class="mx-auto w-full max-w-6xl border-t border-slate-200/80 pt-6 text-center text-xs text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
-      <p>Full-Stack Starter Template &bull; Vue 3 (Options API), Tailwind CSS v4, Express 5, Drizzle ORM &amp; MySQL. Customize freely.</p>
-    </footer>
   </div>
 </template>
