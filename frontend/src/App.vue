@@ -1,6 +1,7 @@
 <script setup>
 import HelloWorld from './components/HelloWorld.vue'
 import UserManager from './components/UserManager.vue'
+import UserManagementApi from './components/UserManagementApi.vue'
 </script>
 
 <script>
@@ -180,4 +181,6 @@ export default {
       <p>Full-Stack Starter Template &bull; Vue 3 (Options API), Tailwind CSS v4, Express 5, Drizzle ORM &amp; MySQL. Customize freely.</p>
     </footer>
   </div>
+
+  <UserManagementApi />
 </template>
