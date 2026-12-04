@@ -7,7 +7,7 @@ dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
 dotenv.config();
 
-const usersRouter = require("./routes/users");
+const usersRouter = require("./routes/api");
 
 const app = express();
 const PROJECT_NAME = process.env.PROJECT_NAME || "fullstack";

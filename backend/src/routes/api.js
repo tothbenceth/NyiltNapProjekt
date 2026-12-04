@@ -1,10 +1,15 @@
-// server/routes/api.js
 import { Router } from 'express';
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { lessons, registrations, users } from '../db/schema.js';
 
 const router = Router();
+
+function toMySqlDateTime(value) {
+  const d = new Date(value);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
 
 // --- REGISZTRÁCIÓ ---
 router.post('/auth/register', async (req, res) => {
@@ -24,19 +29,22 @@ router.post('/auth/register', async (req, res) => {
       .insert(users)
       .values({
         email: normalizedEmail,
-        passwordHash: password, // Éles környezetben: await bcrypt.hash(password, 10)
+        passwordHash: password,
         name: name && String(name).trim() ? String(name).trim() : normalizedEmail.split('@')[0],
         role: 'visitor',
       })
-      .returning({
-        id: users.id,
-        email: users.email,
-        name: users.name,
-        role: users.role,
-      });
+      .$returningId();
 
-    return res.status(201).json({ user: created });
+    return res.status(201).json({
+      user: {
+        id: created.id,
+        email: normalizedEmail,
+        name: name && String(name).trim() ? String(name).trim() : normalizedEmail.split('@')[0],
+        role: 'visitor',
+      },
+    });
   } catch (err) {
+    console.error('Register error:', err);
     return res.status(500).json({ message: 'Hiba történt a regisztráció során.' });
   }
 });
@@ -61,6 +69,7 @@ router.post('/auth/login', async (req, res) => {
       },
     });
   } catch (err) {
+    console.error('Login error:', err);
     return res.status(500).json({ message: 'Hiba történt a bejelentkezés során.' });
   }
 });
@@ -79,7 +88,7 @@ router.get('/lessons', async (req, res) => {
         startTime: lessons.startTime,
         endTime: lessons.endTime,
         capacity: lessons.capacity,
-        bookedCount: sql`count(${registrations.id})::int`,
+        bookedCount: sql`CAST(count(${registrations.id}) AS UNSIGNED)`,
       })
       .from(lessons)
       .leftJoin(registrations, eq(lessons.id, registrations.lessonId))
@@ -95,14 +104,19 @@ router.get('/lessons', async (req, res) => {
       myLessonIds = new Set(myRegs.map((r) => r.lessonId));
     }
 
-    const data = rows.map((row) => ({
-      ...row,
-      freeSpots: Math.max(0, row.capacity - row.bookedCount),
-      isRegistered: myLessonIds.has(row.id),
-    }));
+    const data = rows.map((row) => {
+      const booked = Number(row.bookedCount) || 0;
+      return {
+        ...row,
+        bookedCount: booked,
+        freeSpots: Math.max(0, row.capacity - booked),
+        isRegistered: myLessonIds.has(row.id),
+      };
+    });
 
     return res.json(data);
   } catch (err) {
+    console.error('Get lessons error:', err);
     return res.status(500).json({ message: 'Nem sikerült betölteni az órákat.' });
   }
 });
@@ -132,6 +146,8 @@ router.post('/lessons', async (req, res) => {
     }
 
     const cleanRoom = String(room).trim();
+    const startFormatted = toMySqlDateTime(start);
+    const endFormatted = toMySqlDateTime(end);
 
     const conflicts = await db
       .select()
@@ -139,8 +155,8 @@ router.post('/lessons', async (req, res) => {
       .where(
         and(
           eq(lessons.room, cleanRoom),
-          lt(lessons.startTime, end),
-          gt(lessons.endTime, start)
+          lt(lessons.startTime, endFormatted),
+          gt(lessons.endTime, startFormatted)
         )
       );
 
@@ -156,14 +172,15 @@ router.post('/lessons', async (req, res) => {
         subject: String(subject).trim(),
         teacher: String(teacher).trim(),
         room: cleanRoom,
-        startTime: start,
-        endTime: end,
+        startTime: startFormatted,
+        endTime: endFormatted,
         capacity: cap,
       })
-      .returning();
+      .$returningId();
 
-    return res.status(201).json(created);
+    return res.status(201).json({ id: created.id });
   } catch (err) {
+    console.error('Create lesson error:', err);
     return res.status(500).json({ message: 'Hiba történt az óra létrehozásakor.' });
   }
 });
@@ -176,13 +193,15 @@ router.delete('/lessons/:id', async (req, res) => {
       return res.status(400).json({ message: 'Érvénytelen óra azonosító.' });
     }
 
-    const [deleted] = await db.delete(lessons).where(eq(lessons.id, lessonId)).returning();
-    if (!deleted) {
+    const existing = await db.select().from(lessons).where(eq(lessons.id, lessonId));
+    if (existing.length === 0) {
       return res.status(404).json({ message: 'A megadott óra nem található.' });
     }
 
+    await db.delete(lessons).where(eq(lessons.id, lessonId));
     return res.json({ message: 'Az óra és a hozzá tartozó jelentkezések törölve lettek.' });
   } catch (err) {
+    console.error('Delete lesson error:', err);
     return res.status(500).json({ message: 'Hiba történt az óra törlésekor.' });
   }
 });
@@ -203,11 +222,11 @@ router.post('/registrations', async (req, res) => {
     }
 
     const [{ count }] = await db
-      .select({ count: sql`count(*)::int` })
+      .select({ count: sql`CAST(count(*) AS UNSIGNED)` })
       .from(registrations)
       .where(eq(registrations.lessonId, lessonId));
 
-    if (count >= lesson.capacity) {
+    if (Number(count) >= lesson.capacity) {
       return res.status(400).json({ message: 'Erre az órára már elfogytak a szabad helyek.' });
     }
 
@@ -223,10 +242,11 @@ router.post('/registrations', async (req, res) => {
     const [created] = await db
       .insert(registrations)
       .values({ userId, lessonId })
-      .returning();
+      .$returningId();
 
-    return res.status(201).json(created);
+    return res.status(201).json({ id: created.id, userId, lessonId });
   } catch (err) {
+    console.error('Register lesson error:', err);
     return res.status(500).json({ message: 'Nem sikerült a jelentkezés.' });
   }
 });
@@ -256,6 +276,7 @@ router.get('/registrations/my', async (req, res) => {
 
     return res.json(rows);
   } catch (err) {
+    console.error('My schedule error:', err);
     return res.status(500).json({ message: 'Nem sikerült betölteni a saját menetrendet.' });
   }
 });
@@ -268,13 +289,15 @@ router.delete('/registrations/:id', async (req, res) => {
       return res.status(400).json({ message: 'Érvénytelen jelentkezés azonosító.' });
     }
 
-    const [deleted] = await db.delete(registrations).where(eq(registrations.id, regId)).returning();
-    if (!deleted) {
+    const existing = await db.select().from(registrations).where(eq(registrations.id, regId));
+    if (existing.length === 0) {
       return res.status(404).json({ message: 'A jelentkezés nem található.' });
     }
 
+    await db.delete(registrations).where(eq(registrations.id, regId));
     return res.json({ message: 'Jelentkezés sikeresen visszamondva, a hely felszabadult.' });
   } catch (err) {
+    console.error('Cancel registration error:', err);
     return res.status(500).json({ message: 'Hiba történt a visszamondás során.' });
   }
 });
